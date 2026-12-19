@@ -6,18 +6,18 @@
   const Parser = window.StriveParser;
 
   const STRICT_AUDIT_PROMPT = `# ROLA I CEL
-Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowania treningu siłowego (Evidence-Based Training). Przeanalizuj załączony plik \`strive_llm.md\` (znormalizowane dane z aplikacji Strive wraz z wykrytymi flagami brzegowymi i wyliczonymi proporcjami) oraz dostarcz konkretną diagnozę bez lania wody i pustych pochwał.
+Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany od wykonanych treningów. Progi i proporcje serii są orientacyjne. Nie wnioskuj z nich o stanie zdrowia, ryzyku urazu, przyroście mięśni ani indywidualnej zdolności do regeneracji. Oznacz braki danych. Dla każdej rekomendacji wyjaśnij jej związek z celem użytkownika i podaj sprawdzalne źródło naukowe. Jeśli brakuje podstaw, pomiń zalecenie.
 
 # FORMAT ODPOWIEDZI (STRICT OUTPUT)
-## 1. Werdykt i profil planu
+## 1. Profil planu i zakres danych
 - **Wykryty system:** [...]
-- **Status ogólny:** [Skuteczny / Dobry z drobnymi wadami / Wymaga przebudowy / Brak danych do oceny wyników]
+- **Zgodność z celem:** [Opisz na podstawie zapisów lub zaznacz brak danych]
 - **Podsumowanie w 2 zdaniach:** [...]
 ## 2. Co działa (Plusy)
-## 3. Wykryte problemy i ryzyka (Minusy — Krytyczne i Do poprawy)
+## 3. Obserwacje do sprawdzenia
 ## 4. Audyt wzorców ruchowych i objętości (Tabela: Partia / Wzorzec | Serie/tydz. | Częstotliwość | Ocena)
 ## 5. Analiza rezultatów i progresji (z uwzględnieniem luk czasowych i outlierów)
-## 6. Plan naprawczy (Top 3–5 zmian do wdrożenia: Co zmienić -> Co dodać -> Dlaczego fizjologicznie)
+## 6. Możliwe zmiany i sposób weryfikacji ich efektu
 ## 7. Ograniczenia danych i anomalie`;
 
   const state = {
@@ -65,13 +65,13 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
 
   function tagClass(val) {
     if (!val) return "tag-info";
-    if (val === "PROGRES" || val === "SUPER_PROGRES" || val === "Optymalna" || val === "Optymalna (MAV)" || val === "Górne MAV" || val === "good") {
+    if (val === "PROGRES" || val === "SUPER_PROGRES" || val === "W zakresie modelu" || val === "Zakres MAV" || val === "MAV–MRV" || val === "good") {
       return "tag-progres";
     }
     if (val === "Umiarkowana (MEV)") {
       return "tag-mev";
     }
-    if (val === "STAGNACJA" || val === "Niska" || val === "Wysoka" || val === "warning" || String(val).startsWith("Podtrzymanie")) {
+    if (val === "STAGNACJA" || val === "Niska" || val === "Wysoka" || val === "warning" || String(val).startsWith("MV–MEV")) {
       return "tag-stagnacja";
     }
     if (val === "REGRES" || val === "REGRES_PRZEMECZENIE" || val === "Brak" || val === "critical" || String(val).startsWith("Poniżej MV") || String(val).startsWith("Powyżej MRV")) {
@@ -471,55 +471,44 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
     if (state.quickDays === "MANUAL") {
       return { dateFrom: state.dateFrom || null, dateTo: state.dateTo || null };
     }
-    if (state.quickDays === "ALL") {
-      return { dateFrom: null, dateTo: null };
-    }
-    const days = Number(state.quickDays);
-    const matching = state.index.sessions.filter((s) => (!rNames || rNames.includes(s.name)) && s.startSec > 0);
-    if (!matching.length) return { dateFrom: null, dateTo: null };
-    const maxSec = matching[matching.length - 1].startSec;
-    const fromSec = maxSec - days * 86400;
-    const dFrom = new Date(fromSec * 1000).toISOString().slice(0, 10);
-    const dTo = new Date(maxSec * 1000).toISOString().slice(0, 10);
-    return { dateFrom: dFrom, dateTo: dTo };
+    if (state.quickDays === "ALL") return { dateFrom: null, dateTo: null };
+    return window.StriveAnalytics.quickDateWindow(state.index, rNames, Number(state.quickDays));
   }
 
-  function recomputeScopeAndRender() {
-    if (state.scopeMode === "templates") {
-      state.scoped = analyzeScope(state.index, {
-        mode: "templates",
-        templateRoutineIds: Array.from(state.selectedTemplateIds),
-        daysPerWeek: state.tplDaysPerWeek,
-      });
-      const rs = state.scoped.meta.rotationSummary;
-      if (rs && rs.perRoutineWeeklyFreq.length) {
-        const freqTxt = rs.perRoutineWeeklyFreq.map((r) => `${fmtNum(r.perWeek)}× ${r.name}`).join(" · ");
-        const schedTxt = rs.firstWeekSchedule.map((d) => `${d.dayName.slice(0, 3)}: ${d.routineName}`).join(" → ");
-        $("activeScopeLabel").textContent = `Szablony · ${rs.daysPerWeek} dni/tydz.`;
-        $("tplRotationInfo").innerHTML = `<strong>Tydzień:</strong> ${esc(schedTxt)} <span class="muted">(${esc(freqTxt)})</span>`;
-      } else {
-        $("activeScopeLabel").textContent = "Wybierz szablony";
-        $("tplRotationInfo").textContent = "Zaznacz rutyny (np. FBW A + B albo D1 + D2 + D3).";
-      }
+  function recomputeScopeAndRender(prepared) {
+    const routineNames = state.selectedRoutines ? [...state.selectedRoutines] : null;
+    const options = state.scopeMode === "templates" ? {
+      mode: "templates", templateRoutineIds: [...state.selectedTemplateIds], daysPerWeek: state.tplDaysPerWeek,
+    } : { routineNames, ...computeDateWindow(routineNames) };
+    state.options = prepared?.options ?? options;
+    state.scoped = prepared?.scoped ?? analyzeScope(state.index, options);
+    state.flagTab = "ISSUES";
+    state.showAllFlagsMobile = false;
+    const m = state.scoped.meta;
+    const win = state.options;
+    if (m.isTemplateDryRun) {
+      const rs = m.rotationSummary;
+      const chosen = rs && rs.perRoutineWeeklyFreq.length;
+      $("activeScopeLabel").textContent = chosen
+        ? `Symulacja · ${rs.daysPerWeek} dni/tydz. · 4 tygodnie` : "Wybierz szablony";
+      $("tplRotationInfo").textContent = chosen
+        ? rs.firstWeekSchedule.map(d => `${d.dayName.slice(0, 3)}: ${d.routineName}`).join(" → ")
+        : "Wybierz rutyny do symulacji.";
     } else {
-      const rNames = state.selectedRoutines ? Array.from(state.selectedRoutines) : null;
-      const win = computeDateWindow(rNames);
-
-      state.scoped = analyzeScope(state.index, {
-        routineNames: rNames,
-        dateFrom: win.dateFrom,
-        dateTo: win.dateTo,
-      });
-
-      const m = state.scoped.meta;
       if (state.quickDays !== "MANUAL") {
         $("dateFromInput").value = win.dateFrom || (m.firstDate !== "?" ? m.firstDate : "");
         $("dateToInput").value = win.dateTo || (m.lastDate !== "?" ? m.lastDate : "");
       }
-
       $("activeScopeLabel").textContent = m.sessionCount
-        ? `${m.sessionCount} sesji · ${m.firstDate} → ${m.lastDate} (${m.spanWeeks} tyg.)`
-        : "0 sesji dla wybranego filtra";
+        ? `${m.dateFrom} → ${m.dateTo} · siłowe: ${m.sessionCount} · wpisy: ${m.journalCount}`
+        : `Brak sesji siłowych · wpisy: ${m.journalCount}`;
+    }
+    const names = m.isTemplateDryRun
+      ? m.rotationSummary?.perRoutineWeeklyFreq.map(r => r.name)
+      : win.routineNames;
+    if (names?.length) {
+      const short = names.slice(0, 2).join(" + ");
+      $("activeScopeLabel").textContent += " · " + short + (names.length > 2 ? ` +${names.length - 2}` : "");
     }
 
     const scopeTxt = $("activeScopeLabel").textContent || "Filtry";
@@ -539,6 +528,14 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
   function renderOverview() {
     const m = state.scoped.meta;
     const sc = m.statusCounts || {};
+    $("auditContent").classList.toggle("hidden", !m.assessmentAvailable);
+    $("scopeEmpty").classList.toggle("hidden", m.assessmentAvailable || !!$("advice")?.childElementCount);
+    if (!m.assessmentAvailable) {
+      $("scopeEmpty").textContent = m.hasData ? "Brak rozpoznanych ćwiczeń do oceny." : "Brak sesji siłowych. Zmień zakres lub rutyny.";
+      $("navAlertBadge").classList.add("hidden");
+      $("mNavAlertDot").classList.add("hidden");
+      return;
+    }
     const sys = state.scoped.system;
     const rat = state.scoped.ratios;
     const last = m.lastSession;
@@ -562,15 +559,15 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
           },
           {
             label: "Tryb oceny",
-            value: "Szablon (na sucho)",
-            sub: "Architektura, wzorce i MAV/MRV",
+            value: "Symulacja",
+            sub: "Układ planu, wzorce i objętość",
           },
         ]
       : [
           {
-            label: "Sesje w zakresie",
+            label: "Sesje siłowe",
             value: `${m.sessionCount}`,
-            sub: last ? `Ostatnia: ${esc(last.date)} (${esc(last.name)})` : "Brak sesji",
+            sub: last ? `Ostatnia: ${last.date} (${last.name})` : "Brak sesji",
           },
           {
             label: "Częstotliwość",
@@ -592,8 +589,8 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
     $("kpiGrid").innerHTML = kpis.map((k) => `
       <div class="kpi-card">
         <div class="kpi-label">${esc(k.label)}</div>
-        <div class="kpi-val">${k.value}</div>
-        <div class="kpi-sub">${k.sub}</div>
+        <div class="kpi-val">${esc(k.value)}</div>
+        <div class="kpi-sub">${esc(k.sub)}</div>
       </div>
     `).join("");
 
@@ -608,10 +605,6 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
       ? (kbMatch.ideal_frequency.days_per_week || `${kbMatch.ideal_frequency.days_per_week_min}–${kbMatch.ideal_frequency.days_per_week_max}`)
       : null;
 
-    const ppWarn = rat.pushPullRatio > 1.45 ? "tag-regres" : "tag-progres";
-    const qhWarn = rat.quadsHamsRatio > 2.2 ? "tag-stagnacja" : "tag-progres";
-    const legWarn = rat.lowerSharePct < 20 ? "tag-stagnacja" : "tag-info";
-
     const brief = state.scoped.actionBrief;
     const topIssue = (state.scoped.edgeFlags || []).find((f) => f.type === "CON" || f.type === "WARNING");
     const briefHtml = brief
@@ -620,7 +613,7 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
           ${brief.pluses.length ? `<div class="brief-line is-pro"><strong>Plus:</strong> ${esc(brief.pluses[0])}</div>` : ""}
           ${topIssue
             ? `<div class="brief-line is-improve"><strong>Priorytet:</strong> ${esc(topIssue.title)}</div>`
-            : `<div class="brief-line is-pro"><strong>Status:</strong> Plan zbilansowany bez krytycznych uwag.</div>`}
+            : `<div class="brief-line is-pro"><strong>Status:</strong> Brak aktywnych ostrzeżeń dla tych danych.</div>`}
         </div>
       `
       : "";
@@ -631,20 +624,21 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
       <div class="ratio-grid">
         <div class="mini-box">
           <div class="k">Push : Pull</div>
-          <div class="v"><span class="tag ${ppWarn}">${fmtNum(rat.pushPullRatio)}:1</span></div>
+          <div class="v"><span class="tag tag-info">${esc(rat.pushPullLabel)}</span></div>
           <div class="muted">${rat.pushSets} : ${rat.pullSets} serii</div>
         </div>
         <div class="mini-box">
           <div class="k">Przód : Tył uda</div>
-          <div class="v"><span class="tag ${qhWarn}">${fmtNum(rat.quadsHamsRatio)}:1</span></div>
+          <div class="v"><span class="tag tag-info">${esc(rat.quadsHamsLabel)}</span></div>
           <div class="muted">${fmtNum(rat.quadsSets)} : ${fmtNum(rat.hamsGlutesSets)} s/tydz.</div>
         </div>
         <div class="mini-box">
           <div class="k">Nogi / Złożone</div>
-          <div class="v"><span class="tag ${legWarn}">${rat.lowerSharePct}%</span> / ${sys.compoundSharePct ?? 0}%</div>
+          <div class="v"><span class="tag tag-info">${rat.lowerSharePct}%</span> / ${sys.compoundSharePct ?? 0}%</div>
           <div class="muted">${m.sessionDensity !== null ? fmtNum(m.sessionDensity) + " s/h" : `Śr. ${fmtNum(m.avgWorkingSets)} s/sesję`}</div>
         </div>
       </div>
+      <p class="muted">Proporcje dotyczą serii w wybranym zakresie. Nie mierzą siły mięśni ani ryzyka urazu. Porównaj je z celem planu i sprawdź, czy filtr obejmuje całą rotację.</p>
       ${briefHtml}
     `;
 
@@ -845,6 +839,7 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
     }
 
     // Monthly chart & collapsible details table
+    document.querySelector(".ov-freq").classList.toggle("hidden",m.isTemplateDryRun);
     renderMonthlyChart(state.scoped.monthly);
     const revMonthly = [...state.scoped.monthly].reverse();
     $("monthlyTableWrap").innerHTML = revMonthly.length
@@ -865,7 +860,7 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
               <tbody>
                 ${revMonthly.map((r) => `
                   <tr>
-                    <td>${esc(r.month)}</td>
+                    <td>${esc(r.month)}${r.partial ? `<div class="muted">${esc(r.dateFrom)} – ${esc(r.dateTo)} (część miesiąca)</div>` : ""}</td>
                     <td class="num">${r.sessions}</td>
                     <td class="num">${fmtNum(r.perWeek)}</td>
                     <td class="num">${r.medianDur !== null ? fmtNum(r.medianDur) : "—"}</td>
@@ -879,11 +874,11 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
       `
       : "";
 
-    // Volume bars scaled per muscle group against its own physiological MRV (100% = MRV)
+    // Volume bars use the model reference for each muscle group.
     const shortVolZone = (z) => {
-      if (z === "Optymalna (MAV)") return "MAV";
+      if (z === "Zakres MAV") return "MAV";
       if (z === "Umiarkowana (MEV)") return "MEV";
-      if (z.startsWith("Podtrzymanie")) return "Podtrzym.";
+      if (z.startsWith("MV–MEV")) return "MV–MEV";
       if (z.startsWith("Poniżej MV")) return "< MV";
       if (z.startsWith("Powyżej MRV")) return "> MRV";
       return z;
@@ -892,9 +887,9 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
     if (volSubEl) {
       const scaleTxt = m.volumeScaleLabel ? ` · ${m.volumeScaleLabel}` : "";
       if (m.isTemplateDryRun && m.rotationSummary) {
-        volSubEl.textContent = `${m.rotationSummary.daysPerWeek}×/tydz.${scaleTxt} · Kreska MEV, tło MAV`;
+        volSubEl.textContent = `${m.rotationSummary.daysPerWeek}×/tydz.${scaleTxt} · Orientacyjne progi modelu · kreska MEV, tło MAV`;
       } else {
-        volSubEl.textContent = `${fmtNum(m.freqPerWeek)}×/tydz.${scaleTxt} · Kreska MEV, tło MAV`;
+        volSubEl.textContent = `${fmtNum(m.freqPerWeek)}×/tydz.${scaleTxt} · Orientacyjne progi modelu · kreska MEV, tło MAV`;
       }
     }
 
@@ -910,7 +905,7 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
       if (v.zoneCode === "ABOVE_MRV") barCls = "over";
       else if (v.zoneCode === "BELOW_MV" && v.mv > 0) barCls = "low";
       else if (v.zone === "Umiarkowana (MEV)") barCls = "mev";
-      else if (v.zone === "Optymalna (MAV)" || v.zone === "Górne MAV" || v.zoneCode === "UPPER_MAV") barCls = "ok";
+      else if (v.zone === "Zakres MAV" || v.zone === "MAV–MRV" || v.zoneCode === "UPPER_MAV") barCls = "ok";
 
       const synTxt = v.synergistPerWeek > 0 ? `${fmtNum(v.directPerWeek)}+${fmtNum(v.synergistPerWeek)}` : `${fmtNum(v.directPerWeek)}`;
       const barTitle = `${v.bucket}: ${fmtNum(v.perWeek)}/${v.mrv} MRV (${synTxt}) · MEV ${v.mev} · MAV ${v.mavMin}–${v.mavMax}`;
@@ -1016,7 +1011,7 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
     });
 
     const typeLabel = (f) => {
-      if (f.type === "CON") return f.severityScore >= 7 ? "KRYTYCZNE" : "BŁĄD";
+      if (f.type === "CON") return "SPRAWDŹ";
       if (f.type === "WARNING") return "UWAGA";
       if (f.type === "PRO") return "PLUS";
       return "INFO";
@@ -1064,7 +1059,7 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
       wrap.innerHTML = `<div class="empty-msg">Brak danych w tym zakresie.</div>`;
       return;
     }
-    const W = 520, H = 165, padL = 26, padR = 12, padT = 18, padB = 28;
+    const W = Math.max(520, rows.length * 38 + 38), H = 165, padL = 26, padR = 12, padT = 18, padB = 28;
     const maxS = Math.max(4, ...rows.map((r) => r.sessions));
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
@@ -1076,7 +1071,7 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
       const h = (r.sessions / maxS) * plotH;
       const x = padL + i * step + (step - barW) / 2;
       const y = padT + plotH - h;
-      const col = r.sessions <= 9 ? "var(--warn)" : "var(--line-primary)";
+      const col = r.partial ? "var(--muted)" : "var(--line-primary)";
       bars += `
         <g class="m-bar" data-idx="${i}" style="cursor:pointer;">
           <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${col}" opacity="0.88" />
@@ -1093,10 +1088,11 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
       </svg>
     `;
 
+    wrap.querySelector("svg").style.minWidth = rows.length * 38 + 38 + "px";
     wrap.querySelectorAll(".m-bar").forEach((g) => {
       const handler = (ev) => {
         const r = rows[Number(g.dataset.idx)];
-        showTooltip(ev, `<strong>${esc(r.month)}</strong><br/>Treningi: ${r.sessions} (${fmtNum(r.perWeek)}/tydz.)<br/>Mediana czasu: ${r.medianDur ?? "—"} min<br/>Serie rob.: ${r.workingSets}`);
+        showTooltip(ev, `<strong>${esc(r.month)}</strong>${r.partial ? " (część miesiąca)" : ""}<br/>Treningi: ${r.sessions} (${fmtNum(r.perWeek)}/tydz.)<br/>Mediana czasu: ${r.medianDur ?? "—"} min<br/>Serie rob.: ${r.workingSets}`);
       };
       g.addEventListener("mousemove", handler);
       g.addEventListener("click", handler);
@@ -1255,7 +1251,8 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
     const yMin = Math.max(0, minV - span * 0.15);
     const yMax = maxV + span * 0.15;
 
-    const xPos = (i) => (pts.length === 1 ? padL + plotW / 2 : padL + (i / (pts.length - 1)) * plotW);
+    const elapsed = pts.at(-1).ts - pts[0].ts;
+    const xPos = i => padL + plotW * (elapsed > 0 ? (pts[i].ts - pts[0].ts) / elapsed : 0.5);
     const yPos = (v) => padT + plotH - ((v - yMin) / Math.max(0.01, yMax - yMin)) * plotH;
 
     let grid = "";
@@ -1320,7 +1317,7 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
       }
     }
     const setObj = side === "A" ? state.cmpRoutinesA : state.cmpRoutinesB;
-    const opts = { routineNames: setObj && setObj.size ? Array.from(setObj) : null };
+    const opts = { routineNames: setObj ? Array.from(setObj) : null };
     if (pid && pid.startsWith("TIME:")) {
       opts.timePreset = pid.slice(5);
     }
@@ -1340,14 +1337,20 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
 
     const a = cmp.resA.meta;
     const b = cmp.resB.meta;
-    const lblA = a.isTemplateDryRun ? "Szablon" : `${a.firstDate}..${a.lastDate}`;
-    const lblB = b.isTemplateDryRun ? "Szablon" : `${b.firstDate}..${b.lastDate}`;
+    if (!cmp.bothPresent) {
+      $("compareSummaryGrid").innerHTML = `<p class="empty-msg">Brak sesji siłowych w bloku ${!a.hasData?"A":"B"}. Zmień zakres lub zaznacz rutyny.</p>`;
+      $("compareVolumeWrap").replaceChildren();
+      $("compareExercisesWrap").replaceChildren();
+      return;
+    }
+    const lblA = a.isTemplateDryRun ? "Symulacja" : `${a.dateFrom} – ${a.dateTo}`;
+    const lblB = b.isTemplateDryRun ? "Symulacja" : `${b.dateFrom} – ${b.dateTo}`;
 
     $("compareSummaryGrid").innerHTML = [
-      { label: "System (A → B)", val: `${cmp.resA.system.id.toUpperCase()} → ${cmp.resB.system.id.toUpperCase()}`, sub: `${a.sessionCount} vs ${b.sessionCount} sesji` },
+      { label: "System (A → B)", val: `${a.assessmentAvailable ? cmp.resA.system.id.toUpperCase() : "—"} → ${b.assessmentAvailable ? cmp.resB.system.id.toUpperCase() : "—"}`, sub: `${a.sessionCount} vs ${b.sessionCount} sesji` },
       { label: "Częstotliwość (/tydz.)", val: `${fmtNum(a.freqPerWeek)} → ${fmtNum(b.freqPerWeek)}`, sub: `${lblA} vs ${lblB}` },
-      { label: "Czas sesji (mediana)", val: `${a.medianDurMin ?? "?"} → ${b.medianDurMin ?? "?"} min`, sub: `Ćwiczeń/sesję: ${a.avgExercises} → ${b.avgExercises}` },
-      { label: "Push:Pull (A → B)", val: `${fmtNum(cmp.resA.ratios.pushPullRatio)}:1 → ${fmtNum(cmp.resB.ratios.pushPullRatio)}:1`, sub: `Serie/sesję: ${a.avgWorkingSets} → ${b.avgWorkingSets}` },
+      { label: "Czas sesji (mediana)", val: `${a.isTemplateDryRun ? "~" : ""}${a.medianDurMin ?? "?"} → ${b.isTemplateDryRun ? "~" : ""}${b.medianDurMin ?? "?"} min`, sub: `Ćwiczeń/sesję: ${a.avgExercises} → ${b.avgExercises}` },
+      { label: "Push:Pull (A → B)", val: `${cmp.resA.ratios.pushPullLabel} → ${cmp.resB.ratios.pushPullLabel}`, sub: `Serie/sesję: ${a.avgWorkingSets} → ${b.avgWorkingSets}` },
     ].map((c) => `
       <div class="kpi-card">
         <div class="kpi-label">${esc(c.label)}</div>
@@ -1386,15 +1389,15 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
         <div class="resp-table-wrap">
           <table>
             <thead>
-              <tr><th>Wspólne ćwiczenie</th><th class="num">Śr. A → B</th><th class="num">Peak A → B</th><th class="num">Zmiana</th></tr>
+              <tr><th>Wspólne ćwiczenie</th><th class="num">Śr. A → B</th><th class="num">Serie A → B</th><th class="num">Zmiana</th></tr>
             </thead>
             <tbody>
               ${cmp.commonExercises.map((e) => {
                 const cls = e.diffPct >= 2 ? "tag-progres" : e.diffPct <= -3 ? "tag-regres" : "tag-stagnacja";
                 return `
                   <tr>
-                    <td><strong>${esc(e.name)}</strong><div class="muted">Ost. w B: ${esc(e.lastB)}</div></td>
-                    <td class="num">${fmtNum(e.avgA)} → <strong>${fmtNum(e.avgB)}</strong></td>
+                    <td><strong>${esc(e.name)}</strong><div class="muted">Ost. w B: ${esc(e.lastB)}${e.reason?" · "+esc(e.reason):""}</div></td>
+                    <td class="num">${e.avgA == null ? "—" : fmtNum(e.avgA)+" "+esc(e.unitA)} → <strong>${e.avgB == null ? "—" : fmtNum(e.avgB)+" "+esc(e.unitB)}</strong></td>
                     <td class="num">${esc(e.peakA)} → ${esc(e.peakB)}</td>
                     <td class="num"><span class="tag ${cls}">${e.diffPct !== null ? (e.diffPct > 0 ? "+" : "") + fmtNum(e.diffPct) + "%" : "—"}</span></td>
                   </tr>
@@ -1438,7 +1441,9 @@ Jesteś bezstronnym ekspertem ds. fizjologii wysiłku, biomechaniki i programowa
           else state.cmpPresetIdB = "CUSTOM";
           $(`cmpPreset${side}`).value = "CUSTOM";
         }
+        const name = cb.dataset.rname;
         renderCompare();
+        [...wrap.querySelectorAll("input")].find(el=>el.dataset.rname===name)?.focus({ preventScroll:true });
       });
     });
   }
