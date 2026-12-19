@@ -1304,6 +1304,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         </div>
       </div>
 
+      ${window.StriveTechnique?.trigger(ex, state.index.exMap.get(String(ex.eid))) || ""}
       <div id="exChartWrap" class="chart-wrap"></div>
       <div id="exTapPointInfo" class="muted" style="min-height: 20px; margin: 6px 0 10px;"></div>
 
