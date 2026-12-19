@@ -35,6 +35,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     dateFrom: "",
     dateTo: "",
     scoped: null,
+    sessionPage: 0,
     selectedEid: null,
     mobileDetailOpen: false,
     flagTab: "ISSUES",
@@ -174,8 +175,12 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
   }
 
   function activateTab(tabName, fromUserClick = false) {
+    document.body.classList.toggle("no-file", !state.index);
+    $("toast").classList.add("hidden");
     document.querySelectorAll(".nav-tab, .m-nav-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tabName);
+      if (btn.dataset.tab === tabName) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
     });
     document.querySelectorAll(".tab-view").forEach((view) => {
       if (!state.index && view.id !== "tab-data") {
@@ -192,22 +197,9 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
       $("emptyStateView").classList.add("hidden");
     } else {
       $("emptyStateView").classList.toggle("hidden", tabName === "data");
-      const ctxEl = $("emptyStateContext");
-      if (ctxEl) {
-        const names = {
-          exercises: "Ćwiczenia i siła",
-          compare: "Porównaj plany",
-          sessions: "Dziennik sesji",
-        };
-        if (names[tabName]) {
-          ctxEl.textContent = `Zakładka: ${names[tabName]} — wgraj plik, aby odblokować`;
-          ctxEl.classList.remove("hidden");
-          if (fromUserClick) showToast(`Najpierw wgraj plik .db, aby otworzyć „${names[tabName]}”.`);
-        } else {
-          ctxEl.classList.add("hidden");
-        }
-      }
     }
+    hideTooltip();
+    renderTab(tabName);
     if (fromUserClick) scrollToSectionTop(tabName);
   }
 
@@ -272,6 +264,17 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     activateTab("overview", true);
   }
 
+  function renderTab(tabName) {
+    if (!state.index) return;
+    if (tabName === "overview") renderOverview();
+    if (tabName === "exercises") renderExercises();
+    if (tabName === "sessions") renderSessions();
+    if (tabName === "compare" && state.compareDirty) {
+      renderCompare();
+      state.compareDirty = false;
+    }
+  }
+
   function getCurrentTab() {
     const active = document.querySelector(".nav-tab.active, .m-nav-btn.active");
     return active ? active.dataset.tab : "overview";
@@ -287,6 +290,8 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
   ];
 
   function initCompareDefaults() {
+    state.compareDirty = true;
+    setFilters(false);
     const presets = state.index.presets;
     const tplPresets = state.index.templatePresets || [];
     const allNames = state.index.routineList.map((r) => r.name);
@@ -356,10 +361,12 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
 
   function renderFilterBar() {
     const isTpl = state.scopeMode === "templates";
+    const focus = document.activeElement?.dataset;
+    const previousKey = focus && (focus.rname ?? focus.tid ?? focus.pid ?? focus.tpid);
     $("scopeModeTabs").querySelectorAll(".mode-tab").forEach((btn) => {
       const active = btn.dataset.mode === state.scopeMode;
       btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", String(active));
+      btn.setAttribute("aria-pressed", String(active));
     });
     $("logsFilterControls").classList.toggle("hidden", isTpl);
     $("templatesFilterControls").classList.toggle("hidden", !isTpl);
@@ -483,6 +490,15 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         });
       });
     }
+    if (previousKey != null) {
+      const controls = $("filtersBody").querySelectorAll("[data-rname],[data-tid],[data-pid],[data-tpid]");
+      [...controls].find(({dataset: d}) => (d.rname ?? d.tid ?? d.pid ?? d.tpid) === previousKey)?.focus({ preventScroll: true });
+    }
+  }
+
+  function setFilters(open) {
+    $("filtersBody").classList.toggle("hidden", !open);
+    $("filtersBtn").setAttribute("aria-expanded", String(open));
   }
 
   function computeDateWindow(rNames) {
@@ -536,10 +552,10 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     $("exportScopedOnly").checked = true;
     updateExport();
 
-    renderOverview();
-    renderExercises();
-    renderCompare();
-    renderSessions();
+    state.sessionPage = 0;
+    updateBadge();
+    hideTooltip();
+    renderTab(getCurrentTab());
   }
 
   function renderOverview() {
@@ -672,7 +688,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         : "Brak ćwiczeń.";
       return `
         <tr class="pat-row" data-pidx="${idx}">
-          <td><strong>${esc(p.pattern)}</strong> <span class="pat-caret">▸</span></td>
+          <td><button type="button" class="row-control" aria-expanded="false">${esc(p.pattern)} <span class="pat-caret" aria-hidden="true">▸</span></button></td>
           <td class="num">${fmtNum(p.perWeek)}</td>
           <td class="num">${fmtNum(p.freqPerWeek)}×</td>
           <td class="num"><span class="tag ${tagClass(p.zone)}">${esc(p.zone)}</span></td>
@@ -749,6 +765,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         const det = $("patternAuditWrap").querySelector(`.pat-detail-row[data-pdetail="${pidx}"]`);
         if (!det) return;
         const open = det.classList.toggle("hidden") === false;
+        row.querySelector("button").setAttribute("aria-expanded",String(open));
         const caret = row.querySelector(".pat-caret");
         if (caret) caret.textContent = open ? "▾" : "▸";
       });
@@ -759,7 +776,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     // Plan start-to-now changes OR Weekly rotation schedule in Template mode
     if (m.isTemplateDryRun && m.rotationSummary) {
       $("planDeltaTitle").textContent = "Rozkład tygodnia";
-      $("planDeltaSub").textContent = "Planowane sesje z routines";
+      $("planDeltaSub").textContent = "Pierwszy tydzień symulacji";
       const rows = m.rotationSummary.firstWeekSchedule;
       $("planChangesWrap").innerHTML = rows.length
         ? `
@@ -815,7 +832,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
                   return `
                     <tr class="plan-jump-row" data-eid="${esc(e.eid)}" style="cursor:pointer;">
                       <td>
-                        <strong>${esc(e.name)}</strong>
+                        <button class="row-control" type="button">${esc(e.name)}</button>
                         <div class="muted">${e.sessionsCount}× · max ${fmtNum(e.peakWeight)}×${e.peakReps}</div>
                       </td>
                       <td>
@@ -837,12 +854,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         `;
 
         $("planChangesWrap").querySelectorAll(".plan-jump-row").forEach((row) => {
-          row.addEventListener("click", () => {
-            state.selectedEid = row.dataset.eid;
-            state.mobileDetailOpen = true;
-            renderExercises();
-            activateTab("exercises", true);
-          });
+          row.addEventListener("click", () => openExercise(row.dataset.eid));
         });
 
         const chgBtn = $("toggleAllChangesBtn");
@@ -927,7 +939,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
       const synTxt = v.synergistPerWeek > 0 ? `${fmtNum(v.directPerWeek)}+${fmtNum(v.synergistPerWeek)}` : `${fmtNum(v.directPerWeek)}`;
       const barTitle = `${v.bucket}: ${fmtNum(v.perWeek)}/${v.mrv} MRV (${synTxt}) · MEV ${v.mev} · MAV ${v.mavMin}–${v.mavMax}`;
       return `
-        <div class="vol-row" title="${esc(barTitle)}">
+        <details class="volume-detail"><summary class="vol-row" title="${esc(barTitle)}">
           <div>${esc(v.bucket)}</div>
           <div class="vol-bar-bg">
             <div class="vol-mav-zone" style="left:${mavStartPct}%;width:${mavWidthPct}%"></div>
@@ -938,9 +950,18 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
             <span><strong>${fmtNum(v.perWeek)}</strong>/${v.mrv}</span>
             <span class="tag ${tagClass(v.zone)}" style="font-size:10px;padding:1px 6px;">${esc(shortVolZone(v.zone))}</span>
           </div>
-        </div>
+        </summary>
+        <p class="muted">Bezpośrednie: ${fmtNum(v.directPerWeek)} · Pośrednie po przeliczeniu: ${fmtNum(v.synergistPerWeek)} · MV ${v.mv} · MEV ${v.mev} · MAV ${v.mavMin}–${v.mavMax} · MRV ${v.mrv}</p></details>
       `;
     }).join("");
+  }
+
+  function updateBadge() {
+    const count = state.scoped.edgeFlags.filter(f => f.type === "CON" || f.type === "WARNING").length;
+    const badge = $("navAlertBadge");
+    badge.classList.toggle("hidden", !count);
+    $("mNavAlertDot").classList.toggle("hidden", !count);
+    badge.textContent = String(count);
   }
 
   function renderEdgeFlagsPanel() {
@@ -949,21 +970,6 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     const issuesCount = allFlags.filter((f) => f.type === "CON" || f.type === "WARNING").length;
     const proCount = allFlags.filter((f) => f.type === "PRO").length;
     const infoCount = allFlags.filter((f) => f.type === "INFO").length;
-
-    const navBadge = $("navAlertBadge");
-    const mDot = $("mNavAlertDot");
-    if (navBadge) {
-      if (state.scoped.meta.engineReady) {
-        navBadge.textContent = issuesCount > 0 ? `${issuesCount}` : "OK";
-        navBadge.classList.remove("hidden");
-        navBadge.classList.toggle("is-ok", issuesCount === 0);
-      } else {
-        navBadge.classList.add("hidden");
-      }
-    }
-    if (mDot) {
-      mDot.classList.toggle("hidden", !state.scoped.meta.engineReady || issuesCount === 0);
-    }
 
     const tabs = [
       { id: "ISSUES", label: `Alerty (${issuesCount})` },
@@ -1119,7 +1125,9 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
 
   function renderExercises() {
     const q = ($("exSearch").value || "").trim().toLowerCase();
-    const st = $("exStatusFilter").value;
+    const tpl = state.scoped.meta.isTemplateDryRun;
+    $("exStatusFilter").classList.toggle("hidden", tpl);
+    const st = tpl ? "ALL" : $("exStatusFilter").value;
     const all = state.scoped.exercises || [];
     const rows = all.filter((e) => {
       if (st !== "ALL" && e.status !== st) return false;
@@ -1131,6 +1139,8 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     });
 
     $("exCountPill").textContent = `${rows.length}`;
+    $("exListCol").classList.toggle("hidden-mobile", isMobileView() && state.mobileDetailOpen);
+    $("exDetailCol").classList.toggle("hidden-mobile", isMobileView() && !state.mobileDetailOpen);
     if (!rows.length) {
       $("exListWrap").innerHTML = `<div class="empty-msg">Brak ćwiczeń dla wybranego filtra.</div>`;
       $("exDetailBody").innerHTML = `<div class="empty-msg">Wybierz inny zakres rutyn lub status.</div>`;
@@ -1141,30 +1151,24 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
       state.selectedEid = rows[0].eid;
     }
 
-    if (window.innerWidth <= 899) {
-      $("exListCol").classList.toggle("hidden-mobile", state.mobileDetailOpen);
-      $("exDetailCol").classList.toggle("hidden-mobile", !state.mobileDetailOpen);
-    } else {
-      $("exListCol").classList.remove("hidden-mobile");
-      $("exDetailCol").classList.remove("hidden-mobile");
-    }
-
     $("exListWrap").innerHTML = rows.map((e) => {
       const sel = e.eid === state.selectedEid ? "selected" : "";
       const trVal = e.e1rmSlope4w !== null ? e.e1rmSlope4w : e.deltaPct;
       const trUnit = e.e1rmSlope4w !== null ? "%/t" : "%";
       const trStr = trVal !== null && trVal !== undefined ? `${trVal > 0 ? "+" : ""}${fmtNum(trVal)}${trUnit}` : "—";
       return `
-        <div class="ex-row-card ${sel}" data-eid="${esc(e.eid)}">
-          <div class="ex-row-main">
-            <div class="ex-row-title">${esc(e.name)}</div>
-            <div class="ex-row-sub">${esc(e.buckets.slice(0, 1).join(""))} · ${e.sessionsCount} sesji</div>
-          </div>
-          <div class="ex-row-right">
-            <span class="tag ${tagClass(e.status)}">${esc(e.status)} ${trStr !== "—" ? trStr : ""}</span>
-            <div class="ex-row-metric">${fmtNum(e.lastWeight)}×${e.lastReps} <span class="muted">(max ${fmtNum(e.peakMetric)})</span></div>
-          </div>
-        </div>
+        <button type="button" class="ex-row-card ${sel}" aria-pressed="${!!sel}" data-eid="${esc(e.eid)}">
+          <span class="ex-row-main">
+            <span class="ex-row-title">${esc(e.name)}</span>
+            <span class="ex-row-sub">${esc(e.buckets[0])} · ${e.sessionsCount} sesji</span>
+          </span>
+          <span class="ex-row-right">
+            <span class="tag ${tpl ? "tag-info" : tagClass(e.status)}">${tpl ? "SYMULACJA" : esc(e.status)} ${trStr !== "—" && !tpl ? trStr : ""}</span>
+            <span class="ex-row-metric">${tpl ? e.totalSets+" serii / 4 tyg." : formatSet(e.lastWeight,e.lastReps)}
+              ${!tpl && e.peakMetric != null ? `<span class="muted">(maks. ${fmtNum(e.peakMetric)} ${esc(e.metricUnit)})</span>` : ""}
+            </span>
+          </span>
+        </button>
       `;
     }).join("");
 
@@ -1173,7 +1177,8 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         state.selectedEid = card.dataset.eid;
         state.mobileDetailOpen = true;
         renderExercises();
-        if (window.innerWidth <= 899) scrollToSectionTop("exercises");
+        if (isMobileView()) scrollToSectionTop("exercises");
+        focusExercise();
       });
     });
 
@@ -1181,8 +1186,26 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     if (selected) renderExerciseDetail(selected);
   }
 
+  function openExercise(eid) {
+    state.selectedEid = eid;
+    state.mobileDetailOpen = true;
+    $("exSearch").value = "";
+    $("exStatusFilter").value = "ALL";
+    activateTab("exercises", true);
+    focusExercise();
+  }
+
+  function focusExercise() {
+    (isMobileView() ? $("exBackBtn") : document.querySelector(".ex-row-card.selected"))?.focus({preventScroll:true});
+  }
+
+  function formatSet(weight, reps) {
+    return `${weight ? fmtNum(weight)+" kg × " : ""}${esc(reps)} powt.`;
+  }
+
   function renderExerciseDetail(ex) {
-    const peakTxt = ex.metricType === "reps" ? `${ex.peakReps} powt.` : `${fmtNum(ex.peakMetric)} kg`;
+    const tpl = state.scoped.meta.isTemplateDryRun;
+    const peakTxt = ex.peakMetric == null ? "—" : `${fmtNum(ex.peakMetric)} ${ex.metricUnit}`;
     const deltaStartTxt = ex.startToEndPct !== null
       ? `${ex.startToEndPct > 0 ? "+" : ""}${fmtNum(ex.startToEndPct)}% od 1. sesji`
       : "—";
@@ -1197,25 +1220,28 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
           <h2>${esc(ex.name)}</h2>
           <p class="muted">${esc(ex.buckets.join(" · "))} · ${ex.sessionsCount} sesji · ${ex.totalSets} serii</p>
         </div>
-        <span class="tag ${tagClass(ex.status)}">${esc(ex.status)}</span>
+        <span class="tag ${tpl ? "tag-info" : tagClass(ex.status)}">${tpl?"SYMULACJA":esc(ex.status)}</span>
       </div>
 
       <div class="insight-row" style="margin-bottom: 10px;">
-        <div class="insight-act" style="margin:0;"><strong>Wskazówka:</strong> ${esc(ex.advice)}</div>
-        <div class="muted" style="margin-top:4px;">Trend 4w: <strong>${esc(slope4Txt)}</strong> · 8w: <strong>${esc(slope8Txt)}</strong> · Tonaż: <strong>${esc(volSlopeTxt)}</strong></div>
+        ${tpl ? "Planowane serie w rotacji czterotygodniowej. Liczba powtórzeń może być oszacowana z zakresu lub domyślnie przyjęta jako 8." : `
+        <div class="insight-act" style="margin:0;">${esc(ex.advice || "Brak porównywalnych danych do oceny.")}</div>
+        <div class="muted" style="margin-top:4px;">Trend 4w: <strong>${esc(slope4Txt)}</strong> · 8w: <strong>${esc(slope8Txt)}</strong> · Tonaż: <strong>${esc(volSlopeTxt)}</strong></div>`}
       </div>
 
       <div class="detail-stats-3">
+        ${tpl ? "" : `
         <div class="mini-box">
           <div class="k">Start → Teraz</div>
-          <div class="v">${fmtNum(ex.firstWeight)}×${ex.firstReps} → ${fmtNum(ex.lastWeight)}×${ex.lastReps}</div>
+          <div class="v">${formatSet(ex.firstWeight,ex.firstReps)} → ${formatSet(ex.lastWeight,ex.lastReps)}</div>
           <div class="muted">${esc(deltaStartTxt)}</div>
         </div>
         <div class="mini-box">
-          <div class="k">Peak w zakresie</div>
+          <div class="k">Najlepszy wynik</div>
           <div class="v">${esc(peakTxt)}</div>
-          <div class="muted">${fmtNum(ex.peakWeight)}×${ex.peakReps} (${esc(ex.peakDate)})</div>
+          <div class="muted">${ex.peakMetric == null?"Niejednoznaczne obciążenie":formatSet(ex.peakWeight,ex.peakReps)+" ("+esc(ex.peakDate)+")"}</div>
         </div>
+        `}
         <div class="mini-box">
           <div class="k">Timer Strive</div>
           <div class="v">${esc(ex.timerStr)}</div>
@@ -1230,10 +1256,10 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         <table>
           <thead>
             <tr>
-              <th>Data</th>
+              <th>${tpl?"Sesja":"Data"}</th>
               <th>Rutyna</th>
               <th>Serie</th>
-              <th class="num">e1RM</th>
+              <th class="num">${tpl?"Tryb":esc(ex.metricUnit)}</th>
             </tr>
           </thead>
           <tbody>
@@ -1242,7 +1268,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
                 <td>${esc(p.date)}</td>
                 <td>${esc(p.routine)}${p.isDeload ? " <span class='tag tag-info'>DELOAD</span>" : ""}${p.afterGap ? " <span class='tag tag-info'>PO PRZERWIE</span>" : ""}${p.notes.length ? `<div class="muted">[${esc(p.notes.join("; "))}]</div>` : ""}</td>
                 <td>${esc(p.setsSummary)}</td>
-                <td class="num"><strong>${fmtNum(p.metric)}</strong></td>
+                <td class="num"><strong>${tpl?"Plan":ex.metricType==="unknown"?"—":fmtNum(p.metric)}</strong></td>
               </tr>
             `).join("")}
           </tbody>
@@ -1250,7 +1276,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
       </div>
     `;
 
-    renderExerciseChart(ex);
+    if (!tpl && ex.metricType !== "unknown") renderExerciseChart(ex);
   }
 
   function renderExerciseChart(ex) {
@@ -1296,7 +1322,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
       <div class="muted" style="margin-bottom:4px;">
         <span style="color:var(--line-primary);">●</span> ${ex.metricType === "e1rm" ? "e1RM (kg)" : "Powtórzenia"}
         ${lineW ? `&nbsp;&nbsp;<span style="color:var(--line-secondary);">---</span> Ciężar top (kg)` : ""}
-        &nbsp;&nbsp;<span style="color:var(--warn);">●</span> OneGym / inna siłownia
+        &nbsp;&nbsp;<span style="color:var(--warn);">●</span> Inna siłownia
       </div>
       <svg viewBox="0 0 ${W} ${H}" class="chart-svg">
         ${grid}
@@ -1315,7 +1341,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         const noteStr = p.notes.length ? ` · [${p.notes.join("; ")}]` : "";
         tapInfo.textContent = `${p.date} (${p.routine}): ${p.setsSummary} | ${p.metricType === "e1rm" ? "e1RM " + fmtNum(p.metric) + " kg" : p.metric + " powt."}${noteStr}`;
         if (ev.type === "mousemove") {
-          showTooltip(ev, `<strong>${esc(p.date)} · ${esc(p.routine)}</strong><br/>${esc(p.setsSummary)}<br/>e1RM: <strong>${fmtNum(p.metric)}</strong>${p.notes.length ? `<br/><em>${esc(p.notes.join("; "))}</em>` : ""}`);
+          showTooltip(ev, `<strong>${esc(p.date)} · ${esc(p.routine)}</strong><br/>${esc(p.setsSummary)}<br/><strong>${fmtNum(p.metric)} ${esc(ex.metricUnit)}</strong>${p.notes.length ? `<br/><em>${esc(p.notes.join("; "))}</em>` : ""}`);
         }
       };
       dot.addEventListener("mousemove", showPt);
@@ -1476,14 +1502,22 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
       : all;
 
     $("sessCountPill").textContent = `${rows.length} sesji`;
+    const size = 40;
+    const pages = Math.ceil(rows.length/size);
+    state.sessionPage = Math.max(0, Math.min(state.sessionPage, pages-1));
+    const offset = state.sessionPage*size;
+    $("sessionPager").innerHTML = pages > 1 ? `
+      <button class="btn" data-step="-1" ${offset===0?"disabled":""}>← Poprzednie</button>
+      <span>${state.sessionPage+1} / ${pages}</span>
+      <button class="btn" data-step="1" ${state.sessionPage+1===pages?"disabled":""}>Następne →</button>` : "";
     if (!rows.length) {
       $("sessionsListWrap").innerHTML = `<div class="empty-msg">Brak sesji w wybranym zakresie.</div>`;
       return;
     }
 
-    $("sessionsListWrap").innerHTML = rows.map((s, idx) => `
+    $("sessionsListWrap").innerHTML = rows.slice(offset,offset+size).map((s, idx) => `
       <div class="sess-card" data-sidx="${idx}">
-        <button class="sess-head" type="button">
+        <button class="sess-head" aria-expanded="false" type="button">
           <div>
             <strong>${esc(s.datetime)}</strong> · <strong>${esc(s.name)}</strong>
             ${s.note ? `<span class="pill-neutral">${esc(s.note)}</span>` : ""}
@@ -1495,10 +1529,11 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     `).join("");
 
     $("sessionsListWrap").querySelectorAll(".sess-card").forEach((card) => {
-      const s = rows[Number(card.dataset.sidx)];
+      const s = rows[offset+Number(card.dataset.sidx)];
       const head = card.querySelector(".sess-head");
       const body = card.querySelector(".sess-body");
       head.addEventListener("click", () => {
+        head.setAttribute("aria-expanded",String(body.classList.contains("hidden")));
         if (body.classList.contains("hidden")) {
           if (!body.dataset.rendered) {
             body.innerHTML = s.exercises.map((ex) => {
@@ -1510,7 +1545,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
                 const w = st.weight === null ? "BW" : fmtNum(st.weight);
                 const cls = st.isWarmup || st.isHiddenWarmup || st.isOutlier ? "set-badge warm" : "set-badge";
                 const pfx = st.isWarmup ? "W " : st.isHiddenWarmup ? "~W " : st.isOutlier ? "OUT " : "";
-                return `<span class="${cls}">${pfx}${esc(w)}×${st.reps ?? "?"}</span>`;
+                return `<span class="${cls}">${pfx}${esc(w)}×${esc(st.reps ?? "?")}${st.isOutlier?" · "+esc(st.outlierReason):""}</span>`;
               }).join("");
               return `
                 <div class="sess-ex-item">
@@ -1646,8 +1681,20 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
 
     document.querySelectorAll(".js-scroll-filters-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        setFilters(true);
+        $("filtersBtn").focus();
+        window.scrollTo({ top: 0 });
       });
+    });
+
+    $("backHome").addEventListener("click", () => activateTab("overview", true));
+    $("filtersBtn").addEventListener("click", () => setFilters($("filtersBody").classList.contains("hidden")));
+    $("sessionPager").addEventListener("click", e => {
+      const step = Number(e.target.dataset.step);
+      if (!step) return;
+      state.sessionPage += step;
+      renderSessions();
+      document.querySelector(".sess-head")?.focus();
     });
 
     if ($("toggleManualDatesBtn")) {
@@ -1680,6 +1727,9 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
       btn.addEventListener("click", () => {
         if (!state.index) return;
         state.scopeMode = btn.dataset.mode;
+        state.mobileDetailOpen = false;
+        $("exSearch").value = $("sessSearch").value = "";
+        $("exStatusFilter").value = "ALL";
         renderFilterBar();
         recomputeScopeAndRender();
       });
@@ -1737,9 +1787,19 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     $("exBackBtn").addEventListener("click", () => {
       state.mobileDetailOpen = false;
       renderExercises();
+      (document.querySelector(".ex-row-card.selected") || $("clearSearch")).focus();
     });
-
-    $("sessSearch").addEventListener("input", renderSessions);
+    $("clearSearch").addEventListener("click", () => {
+      $("exSearch").value = "";
+      $("exStatusFilter").value = "ALL";
+      state.mobileDetailOpen = false;
+      renderExercises();
+      $("exSearch").focus();
+    });
+    $("sessSearch").addEventListener("input", () => {
+      state.sessionPage = 0;
+      renderSessions();
+    });
 
     ["A", "B"].forEach((side) => {
       $(`cmpPreset${side}`).addEventListener("change", (e) => {
@@ -1827,9 +1887,8 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
       const nowMobile = isMobileView();
       if (state.index && nowMobile !== wasMobileView) {
         wasMobileView = nowMobile;
-        renderOverview();
+        if (getCurrentTab() === "exercises") renderExercises();
       }
-      if (state.index && getCurrentTab() === "exercises") renderExercises();
     });
   }
 
