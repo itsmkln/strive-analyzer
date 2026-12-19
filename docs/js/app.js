@@ -421,6 +421,7 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
     });
     $("logsFilterControls").classList.toggle("hidden", isTpl);
     $("templatesFilterControls").classList.toggle("hidden", !isTpl);
+    window.StriveBalance?.update(state.index, isTpl);
 
     if ($("navSessionsLabel")) $("navSessionsLabel").textContent = isTpl ? "Planowane sesje" : "Dziennik sesji";
     if ($("mNavSessionsLabel")) $("mNavSessionsLabel").textContent = isTpl ? "Szablony" : "Sesje";
