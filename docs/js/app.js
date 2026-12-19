@@ -296,6 +296,8 @@ Przeanalizuj dane z raportu Strive. Oddziel obserwacje od przypuszczeń i plany 
         "tplDrawer", "presetChips"]) $(id)?.replaceChildren();
     updateManualDateToggle();
 
+    if (state.hasOpenedFile) window.StriveLibrary?.reset();
+    state.hasOpenedFile = true;
     initCompareDefaults();
     renderFilterBar();
     recomputeScopeAndRender({options, scoped});
